@@ -1,0 +1,33 @@
+name: Profile card
+
+on:
+  schedule:
+    - cron: "17 3 * * *"   # daily, 03:17 UTC
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [scripts/profile_card.py, .github/workflows/profile-card.yml]
+
+permissions:
+  contents: write
+
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Render cards
+        env:
+          # A PAT in METRICS_TOKEN (read:user) lets the card count private contributions;
+          # without it, the built-in token only sees public activity.
+          GITHUB_TOKEN: ${{ secrets.METRICS_TOKEN || github.token }}
+        run: python3 scripts/profile_card.py ${{ github.repository_owner }}
+      - name: Commit if changed
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add assets/
+          git diff --cached --quiet || (git commit -m "Update profile card" && git push)

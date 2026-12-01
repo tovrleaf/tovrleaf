@@ -1,0 +1,244 @@
+#!/usr/bin/env python3
+"""Render the profile card SVGs (dark + light) from the GitHub GraphQL API.
+
+Usage: GITHUB_TOKEN=... python3 scripts/profile_card.py [login]
+Writes assets/card-dark.svg and assets/card-light.svg. Stdlib only.
+"""
+import base64
+import json
+import os
+import sys
+import urllib.request
+from xml.sax.saxutils import escape
+
+LOGIN = sys.argv[1] if len(sys.argv) > 1 else "tovrleaf"
+TAGLINE = "Developer Experience · building paved roads for engineers and their agents"
+KICKER_RIGHT = "DEVEX · SOK · HELSINKI"
+
+QUERY = """
+query($login: String!) {
+  user(login: $login) {
+    name login createdAt avatarUrl(size: 240)
+    followers { totalCount }
+    repositories(ownerAffiliations: OWNER, privacy: PUBLIC, first: 100) {
+      totalCount
+      nodes {
+        stargazerCount isFork
+        languages(first: 10, orderBy: {field: SIZE, direction: DESC}) {
+          edges { size node { name color } }
+        }
+      }
+    }
+    contributionsCollection {
+      totalCommitContributions
+      totalPullRequestContributions
+      contributionCalendar {
+        totalContributions
+      }
+    }
+  }
+}
+"""
+
+THEMES = {
+    "dark": dict(bg="#0d1117", border="#30363d", fg="#f0f6fc", muted="#8b949e",
+                 rule="#21262d", accent="#3fb950", star="#e3b341", bar_empty="#161b22",
+                 ramp=["#0e4429", "#006d32", "#26a641", "#39d353"]),
+    "light": dict(bg="#ffffff", border="#d0d7de", fg="#1f2328", muted="#656d76",
+                  rule="#eaeef2", accent="#1a7f37", star="#d4a017", bar_empty="#ebedf0",
+                  ramp=["#9be9a8", "#40c463", "#30a14e", "#216e39"]),
+}
+
+SANS = "-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif"
+MONO = "ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace"
+
+# Font presets. "faces" are woff2 files embedded into the SVG as base64, because
+# an SVG shown as a README image cannot load fonts from anywhere else.
+FONT_DIR = os.environ.get("FONT_DIR", "assets/fonts")
+JB = f"'JetBrains Mono',{MONO}"
+SM = f"'Space Mono',{MONO}"
+FONTS = {
+    "system": dict(display=SANS, weight=800, spacing=-3.5, body=SANS, mono=MONO,
+                   stats=SANS, stats_weight=800, stats_label=MONO, faces=[]),
+    # JetBrains Mono for the header, Space Mono for the stats row
+    "jetbrains-space": dict(display=JB, weight=800, spacing=0, body=JB, body_size=15, mono=JB,
+                            stats=SM, stats_weight=700, stats_label=SM, faces=[
+                                ("JetBrains Mono", 800, "jetbrains-mono-800.woff2"),
+                                ("JetBrains Mono", 400, "jetbrains-mono-400.woff2"),
+                                ("Space Mono", 700, "space-mono-700.woff2"),
+                                ("Space Mono", 400, "space-mono-400.woff2"),
+                            ]),
+}
+FONT = os.environ.get("CARD_FONT", "jetbrains-space")
+
+
+def font_css(font):
+    rules = []
+    for family, weight, filename in font["faces"]:
+        with open(os.path.join(FONT_DIR, filename), "rb") as fh:
+            data = base64.b64encode(fh.read()).decode()
+        rules.append(f"@font-face{{font-family:'{family}';font-weight:{weight};"
+                     f"src:url(data:font/woff2;base64,{data}) format('woff2');}}")
+    return f"<style>{''.join(rules)}</style>" if rules else ""
+
+
+def fetch_json(token):
+    req = urllib.request.Request(
+        "https://api.github.com/graphql",
+        data=json.dumps({"query": QUERY, "variables": {"login": LOGIN}}).encode(),
+        headers={"Authorization": f"bearer {token}", "Content-Type": "application/json",
+                 "User-Agent": "profile-card"},
+    )
+    with urllib.request.urlopen(req, timeout=30) as r:
+        payload = json.load(r)
+    if "errors" in payload:
+        sys.exit(f"GraphQL error: {payload['errors']}")
+    return payload["data"]["user"]
+
+
+def fetch_avatar(url):
+    with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "profile-card"}),
+                                timeout=30) as r:
+        mime = r.headers.get_content_type() or "image/png"
+        return f"data:{mime};base64,{base64.b64encode(r.read()).decode()}"
+
+
+def compact(n):
+    if n >= 1000:
+        s = f"{n / 1000:.1f}".rstrip("0").rstrip(".")
+        return f"{s}K"
+    return str(n)
+
+
+def top_languages(u, n=4):
+    sizes, colors = {}, {}
+    for repo in u["repositories"]["nodes"]:
+        if repo["isFork"]:
+            continue
+        for e in repo["languages"]["edges"]:
+            name = e["node"]["name"]
+            sizes[name] = sizes.get(name, 0) + e["size"]
+            colors[name] = e["node"]["color"] or "#8b949e"
+    total = sum(sizes.values()) or 1
+    ranked = sorted(sizes.items(), key=lambda kv: kv[1], reverse=True)[:n]
+    return [(name, colors[name], round(100 * size / total)) for name, size in ranked]
+
+
+def star_path(cx, cy, r, color):
+    """Crisp five-point star as a polygon (sharper than a font glyph)."""
+    import math
+    pts = []
+    for k in range(10):
+        rad = r if k % 2 == 0 else r * 0.42
+        ang = -math.pi / 2 + k * math.pi / 5
+        pts.append(f"{cx + rad * math.cos(ang):.2f},{cy + rad * math.sin(ang):.2f}")
+    return f'<polygon points="{" ".join(pts)}" fill="{color}" stroke-linejoin="miter"/>'
+
+
+def render(u, avatar, t, font=None):
+    W, H, P = 1000, 520, 48
+    font = font or FONTS[FONT]
+    DISPLAY, BODY, MONO = font["display"], font["body"], font["mono"]
+    STATS, STATS_LABEL, SW = font["stats"], font["stats_label"], font["stats_weight"]
+    cc = u["contributionsCollection"]
+    stars = sum(n["stargazerCount"] for n in u["repositories"]["nodes"])
+    since = int(u["createdAt"][:4])
+    full = u["name"] or u["login"]
+    name = escape(full)
+    first, _, rest = full.partition(" ")
+
+    out = [f'<svg xmlns="http://www.w3.org/2000/svg" width="{W}" height="{H}" viewBox="0 0 {W} {H}" '
+           f'role="img" aria-label="{name} — GitHub profile card">',
+           f'<title>{name} — GitHub profile card</title>',
+           font_css(font),
+           f'<rect x="0.5" y="0.5" width="{W-1}" height="{H-1}" rx="18" fill="{t["bg"]}" stroke="{t["border"]}"/>']
+
+    # Kicker row
+    out.append(f'<text x="{P}" y="52" font-family="{MONO}" font-size="13" letter-spacing="1.5" '
+               f'fill="{t["muted"]}">~/{escape(u["login"])} <tspan fill="{t["accent"]}">●</tspan> '
+               f'on GitHub since {since}</text>')
+    out.append(f'<text x="{W-P}" y="52" text-anchor="end" font-family="{MONO}" font-size="13" '
+               f'letter-spacing="1.5" fill="{t["muted"]}">{KICKER_RIGHT}</text>')
+    out.append(f'<line x1="{P}" y1="72" x2="{W-P}" y2="72" stroke="{t["rule"]}"/>')
+
+    # Name on two lines + tagline (left)
+    out.append(f'<text font-family="{DISPLAY}" font-size="{font.get('name_size', 84)}" font-weight="{font['weight']}" letter-spacing="{font['spacing']}" '
+               f'fill="{t["fg"]}"><tspan x="{P-4}" y="158">{escape(first)}</tspan>'
+               f'<tspan x="{P-4}" y="242">{escape(rest)}</tspan></text>')
+    out.append(f'<text x="{P}" y="282" font-family="{BODY}" font-size="{font.get('body_size', 18)}" fill="{t["muted"]}">'
+               f'{escape(TAGLINE)}</text>')
+
+    # Stack line: top languages, dynamic from the API
+    stack = ", ".join(f"{lang} {pct}%" for lang, _, pct in top_languages(u))
+    out.append(f'<text x="{P}" y="312" font-family="{BODY}" font-size="{font.get('body_size', 18)}" fill="{t["muted"]}">'
+               f'stack: {escape(stack)}</text>')
+
+    # Avatar (right)
+    acx, acy, ar = W - P - 92, 196, 86
+    out.append(f'<defs><clipPath id="av"><circle cx="{acx}" cy="{acy}" r="{ar}"/></clipPath></defs>')
+    out.append(f'<image href="{avatar}" x="{acx-ar}" y="{acy-ar}" width="{2*ar}" height="{2*ar}" '
+               f'clip-path="url(#av)" preserveAspectRatio="xMidYMid slice"/>')
+
+    # Stats row, grouped in [ brackets ]: last 12 months | all time
+    rule_y = 356
+    out.append(f'<line x1="{P}" y1="{rule_y}" x2="{W-P}" y2="{rule_y}" stroke="{t["rule"]}"/>')
+    groups = [
+        ("last 12 months", [
+            (compact(cc["contributionCalendar"]["totalContributions"]), "contributions", t["accent"]),
+            (compact(cc["totalCommitContributions"]), "commits", None),
+            (compact(cc["totalPullRequestContributions"]), "pull requests", None),
+        ]),
+        ("all time", [
+            (compact(u["repositories"]["totalCount"]), "public repos", None),
+            ("STAR", "", None),
+        ]),
+    ]
+    col = (W - 2 * P) / sum(len(g) for _, g in groups)
+    y_top, y_bot, arm, pad = rule_y + 24, rule_y + 124, 9, 22
+    i = 0
+    for title, items in groups:
+        x0 = P + i * col
+        x1 = x0 + len(items) * col - (28 if i == 0 else 0)
+        stroke = f'fill="none" stroke="{t["muted"]}" stroke-width="1.5" stroke-linecap="square"'
+        out.append(f'<path d="M{x0+arm:.0f} {y_top} H{x0:.0f} V{y_bot} H{x0+arm:.0f}" {stroke}/>')
+        out.append(f'<path d="M{x1-arm:.0f} {y_top} H{x1:.0f} V{y_bot} H{x1-arm:.0f}" {stroke}/>')
+        out.append(f'<text x="{x0+pad:.0f}" y="{y_top+18}" font-family="{STATS_LABEL}" font-size="11" '
+                   f'letter-spacing="1.5" fill="{t["muted"]}">{title}</text>')
+        # Centre each value + label pair within its slot inside the brackets
+        slot = (x1 - x0 - 2 * pad) / len(items)
+        for j, (val, lab, color) in enumerate(items):
+            cx = x0 + pad + slot * (j + 0.5)
+            if val == "STAR":
+                num = compact(stars)
+                width = 30 + len(num) * 0.6 * 38   # star + gap + monospace digits
+                sx = cx - width / 2
+                out.append(star_path(sx + 11, rule_y + 81, 11, t["star"]))
+                out.append(f'<text x="{sx+30:.0f}" y="{rule_y+92}" font-family="{STATS}" font-size="38" '
+                           f'font-weight="{SW}" letter-spacing="-1" fill="{t["fg"]}">{num}</text>')
+            else:
+                out.append(f'<text x="{cx:.0f}" y="{rule_y+92}" text-anchor="middle" font-family="{STATS}" '
+                           f'font-size="38" font-weight="{SW}" letter-spacing="-1" '
+                           f'fill="{color or t["fg"]}">{val}</text>')
+                out.append(f'<text x="{cx:.0f}" y="{rule_y+113}" text-anchor="middle" '
+                           f'font-family="{STATS_LABEL}" font-size="12" fill="{t["muted"]}">{escape(lab)}</text>')
+            i += 1
+
+    out.append('</svg>')
+    return "\n".join(out)
+
+
+def main():
+    token = os.environ.get("GITHUB_TOKEN")
+    if not token:
+        sys.exit("Set GITHUB_TOKEN")
+    u = fetch_json(token)
+    avatar = fetch_avatar(u["avatarUrl"])
+    os.makedirs("assets", exist_ok=True)
+    for theme, t in THEMES.items():
+        with open(f"assets/card-{theme}.svg", "w", encoding="utf-8") as f:
+            f.write(render(u, avatar, t))
+    print("Wrote assets/card-dark.svg, assets/card-light.svg")
+
+
+if __name__ == "__main__":
+    main()
