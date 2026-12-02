@@ -72,6 +72,16 @@ FONTS = {
 FONT = os.environ.get("CARD_FONT", "jetbrains-space")
 
 
+STACK_ICON = os.environ.get("STACK_ICON", "assets/stack-icon.svg")
+
+
+def icon_paths(path):
+    """Path data from an icon SVG drawn on a 90x90 grid (inner <g> coordinates)."""
+    import re
+    with open(path, encoding="utf-8") as fh:
+        return re.findall(r'<path[^>]*\sd="([^"]+)"', fh.read())
+
+
 def font_css(font):
     rules = []
     for family, weight, filename in font["faces"]:
@@ -168,10 +178,14 @@ def render(u, avatar, t, font=None):
     out.append(f'<text x="{P}" y="282" font-family="{BODY}" font-size="{font.get('body_size', 18)}" fill="{t["muted"]}">'
                f'{escape(TAGLINE)}</text>')
 
-    # Stack line: top languages, dynamic from the API
+    # Stack line: toolbox icon + top languages, dynamic from the API
     stack = ", ".join(f"{lang} {pct}%" for lang, _, pct in top_languages(u))
-    out.append(f'<text x="{P}" y="312" font-family="{BODY}" font-size="{font.get('body_size', 18)}" fill="{t["muted"]}">'
-               f'stack: {escape(stack)}</text>')
+    size = 22
+    icon = "".join(f'<path d="{d}"/>' for d in icon_paths(STACK_ICON))
+    out.append(f'<g transform="translate({P} {312 - size + 3}) scale({size / 90:.4f})" fill="{t["muted"]}" '
+               f'stroke="{t["muted"]}" stroke-width="1.6" stroke-linejoin="round">{icon}</g>')
+    out.append(f'<text x="{P + size + 12}" y="312" font-family="{BODY}" font-size="{font.get('body_size', 18)}" '
+               f'fill="{t["muted"]}">{escape(stack)}</text>')
 
     # Avatar (right)
     acx, acy, ar = W - P - 92, 196, 86
@@ -184,7 +198,7 @@ def render(u, avatar, t, font=None):
     out.append(f'<line x1="{P}" y1="{rule_y}" x2="{W-P}" y2="{rule_y}" stroke="{t["rule"]}"/>')
     groups = [
         ("last 12 months", [
-            (compact(cc["contributionCalendar"]["totalContributions"]), "contributions", t["accent"]),
+            (f'{cc["contributionCalendar"]["totalContributions"]:,}', "contributions", t["accent"]),
             (compact(cc["totalCommitContributions"]), "commits", None),
             (compact(cc["totalPullRequestContributions"]), "pull requests", None),
         ]),
