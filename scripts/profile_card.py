@@ -179,7 +179,7 @@ def render(u, avatar, t, font=None):
                f'{escape(TAGLINE)}</text>')
 
     # Stack line: toolbox icon + top languages, dynamic from the API
-    stack = ", ".join(f"{lang} {pct}%" for lang, _, pct in top_languages(u))
+    stack = " · ".join(f"{lang} {pct}%" for lang, _, pct in top_languages(u))
     size = 22
     icon = "".join(f'<path d="{d}"/>' for d in icon_paths(STACK_ICON))
     out.append(f'<g transform="translate({P} {312 - size + 3}) scale({size / 90:.4f})" fill="{t["muted"]}" '
