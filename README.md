@@ -21,7 +21,7 @@
 
 <!-- REPOS:START -->
 <p>
-<picture><source media="(prefers-color-scheme: dark)" srcset="assets/repos/header-dark.svg"><img src="assets/repos/header-light.svg" alt="recently pushed" width="100%"></picture>
+<picture><source media="(prefers-color-scheme: dark)" srcset="assets/repos/header-dark.svg"><img src="assets/repos/header-light.svg" alt="pinned &amp; recently pushed" width="100%"></picture>
 <a href="https://github.com/tovrleaf/openkata"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/repos/row-1-dark.svg"><img src="assets/repos/row-1-light.svg" alt="openkata — Codified practices for AI agents — teach your agents the way." width="100%"></picture></a>
 <a href="https://github.com/tovrleaf/zsh-files"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/repos/row-2-dark.svg"><img src="assets/repos/row-2-light.svg" alt="zsh-files — zsh configuration repository" width="100%"></picture></a>
 <a href="https://github.com/tovrleaf/dotfiles"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/repos/row-3-dark.svg"><img src="assets/repos/row-3-light.svg" alt="dotfiles — No description yet." width="100%"></picture></a>
