@@ -19,6 +19,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - name: Install font subsetter
+        run: pip install fonttools==4.55.0 brotli==1.1.0
       - name: Render cards
         env:
           # A PAT in METRICS_TOKEN (read:user) lets the card count private contributions;

@@ -48,6 +48,7 @@ query($login: String!) {
 fragment Row on Repository {
   name url description stargazerCount pushedAt isArchived
   primaryLanguage { name color }
+  latestRelease { tagName }
 }
 """
 
@@ -93,14 +94,57 @@ def icon_paths(path):
         return re.findall(r'<path[^>]*\sd="([^"]+)"', fh.read())
 
 
+_FACE_SETS = {}
+
+
 def font_css(font):
-    rules = []
-    for family, weight, filename in font["faces"]:
-        with open(os.path.join(FONT_DIR, filename), "rb") as fh:
-            data = base64.b64encode(fh.read()).decode()
-        rules.append(f"@font-face{{font-family:'{family}';font-weight:{weight};"
-                     f"src:url(data:font/woff2;base64,{data}) format('woff2');}}")
-    return f"<style>{''.join(rules)}</style>" if rules else ""
+    """Placeholder for the @font-face block; finalize() fills it once the SVG's text is known."""
+    if not font["faces"]:
+        return ""
+    key = f"<!--fonts:{len(_FACE_SETS)}-->"
+    for k, faces in _FACE_SETS.items():
+        if faces == font["faces"]:
+            return k
+    _FACE_SETS[key] = font["faces"]
+    return key
+
+
+def _font_data(filename, chars):
+    """woff2 bytes for a font, subset to `chars` when fontTools is available (cuts ~90%)."""
+    path = os.path.join(FONT_DIR, filename)
+    try:
+        import io
+        from fontTools import subset
+        from fontTools.ttLib import TTFont
+    except ImportError:
+        with open(path, "rb") as fh:
+            return fh.read()
+    opts = subset.Options()
+    opts.flavor = "woff2"
+    font = TTFont(path)
+    sub = subset.Subsetter(opts)
+    sub.populate(text="".join(sorted(chars)) + " ")
+    sub.subset(font)
+    buf = io.BytesIO()
+    font.save(buf)
+    return buf.getvalue()
+
+
+def finalize(svg):
+    """Embed only the glyphs each SVG actually uses."""
+    import html
+    import re
+    for key, faces in _FACE_SETS.items():
+        if key not in svg:
+            continue
+        chars = set(html.unescape(re.sub(r"<[^>]*>", "", svg))) - {"\n"}
+        rules = []
+        for family, weight, filename in faces:
+            data = base64.b64encode(_font_data(filename, chars)).decode()
+            rules.append(f"@font-face{{font-family:'{family}';font-weight:{weight};"
+                         f"src:url(data:font/woff2;base64,{data}) format('woff2');}}")
+        svg = svg.replace(key, f"<style>{''.join(rules)}</style>")
+    return svg
 
 
 def fetch_json(token):
@@ -300,10 +344,19 @@ def render_row(i, repo, is_pinned, t):
            f'fill="{t["accent"] if is_pinned else t["muted"]}">{i:02d}</text>',
            f'<text x="{X}" y="44" font-family="{JB}" font-size="26" font-weight="800" '
            f'fill="{t["fg"]}">{escape(name)}</text>']
+    tx = X + len(name) * 26 * 0.6 + 14          # JetBrains Mono: 0.6em per glyph
     if is_pinned:
-        tx = X + len(name) * 26 * 0.6 + 14
         out.append(f'<text x="{tx:.0f}" y="42" font-family="{JB}" font-size="12" letter-spacing="1" '
                    f'fill="{t["accent"]}">[pinned]</text>')
+        tx += 8 * 12 * 0.6 + 8 + 12
+    release = repo.get("latestRelease")
+    if release:
+        tag = clip(release["tagName"], 14)
+        tw = len(tag) * 12 * 0.6 + 16
+        out.append(f'<rect x="{tx:.0f}" y="27" width="{tw:.0f}" height="20" rx="10" fill="none" '
+                   f'stroke="{t["border"]}"/>')
+        out.append(f'<text x="{tx + 8:.0f}" y="41" font-family="{JB}" font-size="12" '
+                   f'fill="{t["muted"]}">{escape(tag)}</text>')
     out.append(f'<text x="{X}" y="74" font-family="{JB}" font-size="15" fill="{t["muted"]}">'
                f'{escape(desc)}</text>')
     if lang:
@@ -331,10 +384,10 @@ def write_repos(u):
         os.remove(os.path.join("assets/repos", old))
     for theme, t in THEMES.items():
         with open(f"assets/repos/header-{theme}.svg", "w", encoding="utf-8") as fh:
-            fh.write(render_header(title, t))
+            fh.write(finalize(render_header(title, t)))
         for i, (repo, pinned) in enumerate(rows, 1):
             with open(f"assets/repos/row-{i}-{theme}.svg", "w", encoding="utf-8") as fh:
-                fh.write(render_row(i, repo, pinned, t))
+                fh.write(finalize(render_row(i, repo, pinned, t)))
 
     lines = [START, "<p>", picture("assets/repos/header", title)]
     for i, (repo, _) in enumerate(rows, 1):
@@ -429,11 +482,11 @@ def main():
     os.makedirs("assets", exist_ok=True)
     for theme, t in THEMES.items():
         with open(f"assets/card-{theme}.svg", "w", encoding="utf-8") as f:
-            f.write(render(u, avatar, t))
+            f.write(finalize(render(u, avatar, t)))
     print("Wrote assets/card-dark.svg, assets/card-light.svg")
     for theme, t in THEMES.items():
         with open(f"assets/activity-{theme}.svg", "w", encoding="utf-8") as fh:
-            fh.write(render_activity(u, t))
+            fh.write(finalize(render_activity(u, t)))
     print("Wrote assets/activity-dark.svg, assets/activity-light.svg")
     write_repos(u)
 
