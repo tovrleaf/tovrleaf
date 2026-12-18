@@ -18,7 +18,7 @@ KICKER_RIGHT = "DEVEX · SOK · HELSINKI"
 QUERY = """
 query($login: String!) {
   user(login: $login) {
-    name login createdAt avatarUrl(size: 240)
+    id name login createdAt avatarUrl(size: 240)
     followers { totalCount }
     repositories(ownerAffiliations: OWNER, privacy: PUBLIC, first: 100) {
       totalCount
@@ -30,7 +30,7 @@ query($login: String!) {
       }
     }
     pinnedItems(first: 6, types: REPOSITORY) { nodes { ... on Repository { ...Row } } }
-    recent: repositories(first: 20, ownerAffiliations: OWNER, privacy: PUBLIC,
+    recent: repositories(first: 30, ownerAffiliations: OWNER, privacy: PUBLIC,
                          orderBy: {field: PUSHED_AT, direction: DESC}) {
       nodes { ...Row }
     }
@@ -220,7 +220,7 @@ def render(u, avatar, t, font=None):
 
     # Kicker row
     out.append(f'<text x="{P}" y="52" font-family="{MONO}" font-size="13" letter-spacing="1.5" '
-               f'fill="{t["muted"]}">~/{escape(u["login"])} <tspan fill="{t["accent"]}">●</tspan> '
+               f'fill="{t["muted"]}">~/{escape(u["login"])} <tspan class="pulse" fill="{t["accent"]}">●</tspan> '
                f'on GitHub since {since}</text>')
     out.append(f'<text x="{W-P}" y="52" text-anchor="end" font-family="{MONO}" font-size="13" '
                f'letter-spacing="1.5" fill="{t["muted"]}">{KICKER_RIGHT}</text>')
@@ -229,7 +229,9 @@ def render(u, avatar, t, font=None):
     # Name on two lines + tagline (left)
     out.append(f'<text font-family="{DISPLAY}" font-size="{font.get('name_size', 84)}" font-weight="{font['weight']}" letter-spacing="{font['spacing']}" '
                f'fill="{t["fg"]}"><tspan x="{P-4}" y="158">{escape(first)}</tspan>'
-               f'<tspan x="{P-4}" y="242">{escape(rest)}</tspan></text>')
+               f'<tspan x="{P-4}" y="242">{escape(rest)}</tspan>'
+               f'<tspan class="blink" fill="{t["accent"]}">_</tspan></text>')
+    out.append(f"<style>{CARD_MOTION}</style>")
     out.append(f'<text x="{P}" y="282" font-family="{BODY}" font-size="{font.get('body_size', 18)}" fill="{t["muted"]}">'
                f'{escape(TAGLINE)}</text>')
 
@@ -294,6 +296,15 @@ def render(u, avatar, t, font=None):
 
     out.append('</svg>')
     return "\n".join(out)
+
+
+# Motion is CSS inside the SVG (GitHub keeps it working in README images) and is
+# switched off for visitors who ask their system for reduced motion.
+NO_MOTION = "@media (prefers-reduced-motion: reduce){*{animation:none!important}}"
+CARD_MOTION = ("@keyframes pulse{0%,100%{opacity:1}50%{opacity:.25}}@keyframes blink{50%{opacity:0}}"
+               ".pulse{animation:pulse 2.4s ease-in-out infinite}.blink{animation:blink 1.1s step-end infinite}"
+               + NO_MOTION)
+GRID_MOTION = ("@keyframes in{from{opacity:0}to{opacity:1}}.c{animation:in .5s ease-out both}" + NO_MOTION)
 
 
 # ---------------------------------------------------------------- repo list
@@ -463,12 +474,114 @@ def render_activity(u, t):
         for d in w["contributionDays"]:
             lvl = LEVELS.get(d["contributionLevel"])
             color = t["bar_empty"] if lvl is None else t["ramp"][lvl]
-            out.append(f'<rect x="{X + wi * step:.1f}" y="{top + d["weekday"] * step:.1f}" width="{cell:.1f}" '
+            out.append(f'<rect class="c" style="animation-delay:{wi * 28}ms" '
+                       f'x="{X + wi * step:.1f}" y="{top + d["weekday"] * step:.1f}" width="{cell:.1f}" '
                        f'height="{cell:.1f}" rx="3" fill="{color}"/>')
     ly = top + 7 * step + 22
     out.append(f'<text x="{X}" y="{ly:.0f}" font-family="{JB}" font-size="12" fill="{t["muted"]}">12 months ago</text>')
     out.append(f'<text x="{W-8}" y="{ly:.0f}" text-anchor="end" font-family="{JB}" font-size="12" '
                f'fill="{t["muted"]}">today</text>')
+    out.append(f"<style>{GRID_MOTION}</style>")
+    out.append('</svg>')
+    return "\n".join(out)
+
+
+# ---------------------------------------------------------------- coding habits
+HABITS_TZ = "Europe/Helsinki"
+HISTORY = """
+query($owner: String!, $name: String!, $id: ID!, $since: GitTimestamp!, $after: String) {
+  repository(owner: $owner, name: $name) {
+    defaultBranchRef { target { ... on Commit {
+      history(first: 100, after: $after, since: $since, author: {id: $id}) {
+        pageInfo { hasNextPage endCursor } nodes { authoredDate }
+      } } } }
+  }
+}
+"""
+
+
+def gql(token, query, variables):
+    req = urllib.request.Request(
+        "https://api.github.com/graphql",
+        data=json.dumps({"query": query, "variables": variables}).encode(),
+        headers={"Authorization": f"bearer {token}", "Content-Type": "application/json",
+                 "User-Agent": "profile-card"},
+    )
+    with urllib.request.urlopen(req, timeout=60) as r:
+        payload = json.load(r)
+    if "errors" in payload:
+        sys.exit(f"GraphQL error: {payload['errors']}")
+    return payload["data"]
+
+
+def commit_times(token, u):
+    """Authored times of your commits on default branches of your public repos, last 12 months."""
+    import datetime as dt
+    from zoneinfo import ZoneInfo
+    since = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=365)).isoformat()
+    tz, times = ZoneInfo(HABITS_TZ), []
+    for repo in u["recent"]["nodes"]:
+        if repo["pushedAt"] < since:
+            break
+        after = None
+        while True:
+            data = gql(token, HISTORY, {"owner": u["login"], "name": repo["name"], "id": u["id"],
+                                        "since": since, "after": after})
+            ref = data["repository"]["defaultBranchRef"]
+            if not ref:
+                break
+            history = ref["target"]["history"]
+            times += [dt.datetime.fromisoformat(n["authoredDate"].replace("Z", "+00:00")).astimezone(tz)
+                      for n in history["nodes"]]
+            if not history["pageInfo"]["hasNextPage"]:
+                break
+            after = history["pageInfo"]["endCursor"]
+    return times
+
+
+def render_habits(times, t):
+    from collections import Counter
+    W, H, X = 1000, 300, 8
+    hours = Counter(x.hour for x in times)
+    days = Counter(x.weekday() for x in times)
+    n = len(times) or 1
+    peak_h = max(range(24), key=lambda h: hours[h])
+    peak_d = max(range(7), key=lambda w: days[w])
+    late = sum(hours[h] for h in (20, 21, 22, 23, 0, 1, 2, 3, 4)) / n
+    weekend = (days[5] + days[6]) / n
+    names = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+    stats = [(f"{names[peak_d]}s", "busiest weekday", True),
+             (f"{peak_h:02d}–{(peak_h + 1) % 24:02d}", "peak hour", False),
+             (f"{late:.0%}", "after 20:00", False),
+             (f"{weekend:.0%}", "on weekends", False)]
+    title = f"habits · {len(times):,} public commits · Helsinki time"
+    out = [f'<svg xmlns="http://www.w3.org/2000/svg" width="{W}" height="{H}" viewBox="0 0 {W} {H}" '
+           f'role="img" aria-label="Coding habits by hour of day">',
+           font_css(ACT_FONT),
+           f'<text x="{X}" y="34" font-family="{JB}" font-size="14" letter-spacing="1.5" fill="{t["muted"]}">'
+           f'{escape(title)}</text>',
+           f'<line x1="{X + len(title) * 9.9 + 18:.0f}" y1="29" x2="{W-8}" y2="29" stroke="{t["rule"]}"/>']
+    col = (W - 2 * X) / len(stats)
+    for i, (val, lab, hi) in enumerate(stats):
+        x = X + i * col
+        out.append(f'<text x="{x:.0f}" y="98" font-family="{SM}" font-size="32" font-weight="700" '
+                   f'letter-spacing="-1" fill="{t["accent"] if hi else t["fg"]}">{escape(val)}</text>')
+        out.append(f'<text x="{x:.0f}" y="122" font-family="{JB}" font-size="12" letter-spacing="1" '
+                   f'fill="{t["muted"]}">{lab}</text>')
+    top, bottom, gap = 160, 250, 6
+    step = (W - 2 * X + gap) / 24
+    peak = max(hours.values(), default=0) or 1
+    for h in range(24):
+        ratio = hours[h] / peak
+        height = max(3, ratio * (bottom - top))
+        color = t["bar_empty"] if not hours[h] else t["ramp"][min(3, int(ratio * 4))]
+        out.append(f'<rect x="{X + h * step:.1f}" y="{bottom - height:.1f}" width="{step - gap:.1f}" '
+                   f'height="{height:.1f}" rx="3" fill="{color}"/>')
+    for h in (0, 6, 12, 18):
+        out.append(f'<text x="{X + h * step:.0f}" y="{bottom + 22}" font-family="{JB}" font-size="12" '
+                   f'fill="{t["muted"]}">{h:02d}</text>')
+    out.append(f'<text x="{W-8}" y="{bottom + 22}" text-anchor="end" font-family="{JB}" font-size="12" '
+               f'fill="{t["muted"]}">23</text>')
     out.append('</svg>')
     return "\n".join(out)
 
@@ -488,6 +601,11 @@ def main():
         with open(f"assets/activity-{theme}.svg", "w", encoding="utf-8") as fh:
             fh.write(finalize(render_activity(u, t)))
     print("Wrote assets/activity-dark.svg, assets/activity-light.svg")
+    times = commit_times(token, u)
+    for theme, t in THEMES.items():
+        with open(f"assets/habits-{theme}.svg", "w", encoding="utf-8") as fh:
+            fh.write(finalize(render_habits(times, t)))
+    print(f"Wrote assets/habits-dark.svg, assets/habits-light.svg ({len(times)} commits)")
     write_repos(u)
 
 

@@ -28,3 +28,10 @@
     <img src="assets/activity-light.svg" alt="Contribution activity over the last 12 months" width="100%">
   </picture>
 </p>
+
+<p>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/habits-dark.svg">
+    <img src="assets/habits-light.svg" alt="Coding habits: public commits by hour of day, Helsinki time" width="100%">
+  </picture>
+</p>
