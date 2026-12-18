@@ -29,6 +29,11 @@ query($login: String!) {
         }
       }
     }
+    pinnedItems(first: 6, types: REPOSITORY) { nodes { ... on Repository { ...Row } } }
+    recent: repositories(first: 20, ownerAffiliations: OWNER, privacy: PUBLIC,
+                         orderBy: {field: PUSHED_AT, direction: DESC}) {
+      nodes { ...Row }
+    }
     contributionsCollection {
       totalCommitContributions
       totalPullRequestContributions
@@ -37,6 +42,11 @@ query($login: String!) {
       }
     }
   }
+}
+
+fragment Row on Repository {
+  name url description stargazerCount pushedAt isArchived
+  primaryLanguage { name color }
 }
 """
 
@@ -241,6 +251,106 @@ def render(u, avatar, t, font=None):
     return "\n".join(out)
 
 
+# ---------------------------------------------------------------- repo list
+REPO_ROWS = 5            # pinned repos first, then the most recently pushed
+README = "README.md"
+START, END = "<!-- REPOS:START -->", "<!-- REPOS:END -->"
+ROW_FONT = dict(faces=[("JetBrains Mono", 800, "jetbrains-mono-800.woff2"),
+                       ("JetBrains Mono", 400, "jetbrains-mono-400.woff2")])
+
+
+def pick_repos(u):
+    pinned = [r for r in u["pinnedItems"]["nodes"] if r]
+    rows, seen = [], set()
+    for repo, is_pinned in [(r, True) for r in pinned] + [(r, False) for r in u["recent"]["nodes"]]:
+        if repo["name"] in seen or repo["name"] == u["login"] or repo["isArchived"]:
+            continue
+        seen.add(repo["name"])
+        rows.append((repo, is_pinned))
+    return rows[:REPO_ROWS], bool(pinned)
+
+
+def clip(text, limit):
+    return text if len(text) <= limit else text[: limit - 1].rstrip(" ,.;:—-") + "…"
+
+
+def render_header(title, t):
+    W, H = 1000, 56
+    return "\n".join([
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="{W}" height="{H}" viewBox="0 0 {W} {H}" '
+        f'role="img" aria-label="{escape(title)}">',
+        font_css(ROW_FONT),
+        f'<text x="8" y="34" font-family="{JB}" font-size="14" letter-spacing="1.5" fill="{t["muted"]}">'
+        f'{escape(title)}</text>',
+        f'<line x1="{8 + len(title) * 9.9 + 18:.0f}" y1="29" x2="{W-8}" y2="29" stroke="{t["rule"]}"/>',
+        '</svg>'])
+
+
+def render_row(i, repo, is_pinned, t):
+    W, H, X = 1000, 100, 60
+    name = repo["name"]
+    desc = clip(repo["description"] or "No description yet.", 72)
+    lang = repo["primaryLanguage"]
+    meta_x = W - 190
+    out = [f'<svg xmlns="http://www.w3.org/2000/svg" width="{W}" height="{H}" viewBox="0 0 {W} {H}" '
+           f'role="img" aria-label="{escape(name)} — {escape(desc)}">',
+           font_css(ROW_FONT),
+           f'<text x="8" y="43" font-family="{JB}" font-size="14" '
+           f'fill="{t["accent"] if is_pinned else t["muted"]}">{i:02d}</text>',
+           f'<text x="{X}" y="44" font-family="{JB}" font-size="26" font-weight="800" '
+           f'fill="{t["fg"]}">{escape(name)}</text>']
+    if is_pinned:
+        tx = X + len(name) * 26 * 0.6 + 14
+        out.append(f'<text x="{tx:.0f}" y="42" font-family="{JB}" font-size="12" letter-spacing="1" '
+                   f'fill="{t["accent"]}">[pinned]</text>')
+    out.append(f'<text x="{X}" y="74" font-family="{JB}" font-size="15" fill="{t["muted"]}">'
+               f'{escape(desc)}</text>')
+    if lang:
+        out.append(f'<circle cx="{meta_x + 6}" cy="38" r="6" fill="{lang["color"] or t["muted"]}"/>')
+        out.append(f'<text x="{meta_x + 20}" y="43" font-family="{JB}" font-size="14" '
+                   f'fill="{t["fg"]}">{escape(lang["name"])}</text>')
+    out.append(star_path(meta_x + 6, 69, 6.5, t["star"]))
+    out.append(f'<text x="{meta_x + 20}" y="74" font-family="{JB}" font-size="14" fill="{t["muted"]}">'
+               f'{repo["stargazerCount"]}  ·  {repo["pushedAt"][:10]}</text>')
+    out.append(f'<line x1="{X}" y1="{H-1}" x2="{W-8}" y2="{H-1}" stroke="{t["rule"]}"/>')
+    out.append('</svg>')
+    return "\n".join(out)
+
+
+def picture(base, alt):
+    return (f'<picture><source media="(prefers-color-scheme: dark)" srcset="{base}-dark.svg">'
+            f'<img src="{base}-light.svg" alt="{escape(alt)}" width="100%"></picture>')
+
+
+def write_repos(u):
+    rows, has_pins = pick_repos(u)
+    title = "pinned & recently pushed" if has_pins else "recently pushed"
+    os.makedirs("assets/repos", exist_ok=True)
+    for old in os.listdir("assets/repos"):
+        os.remove(os.path.join("assets/repos", old))
+    for theme, t in THEMES.items():
+        with open(f"assets/repos/header-{theme}.svg", "w", encoding="utf-8") as fh:
+            fh.write(render_header(title, t))
+        for i, (repo, pinned) in enumerate(rows, 1):
+            with open(f"assets/repos/row-{i}-{theme}.svg", "w", encoding="utf-8") as fh:
+                fh.write(render_row(i, repo, pinned, t))
+
+    lines = [START, "<p>", picture("assets/repos/header", title)]
+    for i, (repo, _) in enumerate(rows, 1):
+        alt = f'{repo["name"]} — {repo["description"] or "No description yet."}'
+        lines.append(f'<a href="{repo["url"]}">{picture(f"assets/repos/row-{i}", alt)}</a>')
+    lines += ["</p>", END]
+    with open(README, encoding="utf-8") as fh:
+        readme = fh.read()
+    if START not in readme:
+        sys.exit(f"{README} has no {START} ... {END} section")
+    head, rest = readme.split(START, 1)
+    tail = rest.split(END, 1)[1]
+    with open(README, "w", encoding="utf-8") as fh:
+        fh.write(head + "\n".join(lines) + tail)
+    print(f"Wrote {len(rows)} repo rows and updated {README}")
+
+
 def main():
     token = os.environ.get("GITHUB_TOKEN")
     if not token:
@@ -252,6 +362,7 @@ def main():
         with open(f"assets/card-{theme}.svg", "w", encoding="utf-8") as f:
             f.write(render(u, avatar, t))
     print("Wrote assets/card-dark.svg, assets/card-light.svg")
+    write_repos(u)
 
 
 if __name__ == "__main__":
