@@ -39,6 +39,7 @@ query($login: String!) {
       totalPullRequestContributions
       contributionCalendar {
         totalContributions
+        weeks { contributionDays { date weekday contributionCount contributionLevel } }
       }
     }
   }
@@ -351,6 +352,74 @@ def write_repos(u):
     print(f"Wrote {len(rows)} repo rows and updated {README}")
 
 
+# ---------------------------------------------------------------- activity grid
+ACT_FONT = dict(faces=[("Space Mono", 700, "space-mono-700.woff2"),
+                       ("JetBrains Mono", 400, "jetbrains-mono-400.woff2")])
+LEVELS = {"FIRST_QUARTILE": 0, "SECOND_QUARTILE": 1, "THIRD_QUARTILE": 2, "FOURTH_QUARTILE": 3}
+
+
+def activity_stats(days):
+    active = sum(1 for d in days if d["contributionCount"])
+    longest = run = 0
+    for d in days:
+        run = run + 1 if d["contributionCount"] else 0
+        longest = max(longest, run)
+    current = 0
+    tail = days[:-1] if days and not days[-1]["contributionCount"] else days   # today may be still empty
+    for d in reversed(tail):
+        if not d["contributionCount"]:
+            break
+        current += 1
+    busiest = max(days, key=lambda d: d["contributionCount"])
+    return active, longest, current, busiest
+
+
+def render_activity(u, t):
+    import datetime as dt
+    W, H, X = 1000, 330, 8
+    weeks = u["contributionsCollection"]["contributionCalendar"]["weeks"]
+    days = [d for w in weeks for d in w["contributionDays"]]
+    active, longest, current, busiest = activity_stats(days)
+    bday = dt.date.fromisoformat(busiest["date"])
+    plural = lambda n, w: f"{n} {w}" + ("" if n == 1 else "s")
+    stats = [(str(active), "active days", True),
+             (plural(longest, "day"), "longest streak", False),
+             (plural(current, "day"), "current streak", False),
+             (f'{bday:%b} {bday.day} · {busiest["contributionCount"]}', "busiest day", False)]
+
+    title = "activity · last 12 months"
+    out = [f'<svg xmlns="http://www.w3.org/2000/svg" width="{W}" height="{H}" viewBox="0 0 {W} {H}" '
+           f'role="img" aria-label="Contribution activity, last 12 months">',
+           font_css(ACT_FONT),
+           f'<text x="{X}" y="34" font-family="{JB}" font-size="14" letter-spacing="1.5" fill="{t["muted"]}">'
+           f'{escape(title)}</text>',
+           f'<line x1="{X + len(title) * 9.9 + 18:.0f}" y1="29" x2="{W-8}" y2="29" stroke="{t["rule"]}"/>']
+
+    col = (W - 2 * X) / len(stats)
+    for i, (val, lab, hi) in enumerate(stats):
+        x = X + i * col
+        out.append(f'<text x="{x:.0f}" y="98" font-family="{SM}" font-size="32" font-weight="700" '
+                   f'letter-spacing="-1" fill="{t["accent"] if hi else t["fg"]}">{escape(val)}</text>')
+        out.append(f'<text x="{x:.0f}" y="122" font-family="{JB}" font-size="12" letter-spacing="1" '
+                   f'fill="{t["muted"]}">{lab}</text>')
+
+    top, gap = 152, 3.5
+    step = (W - 2 * X + gap) / len(weeks)
+    cell = step - gap
+    for wi, w in enumerate(weeks):
+        for d in w["contributionDays"]:
+            lvl = LEVELS.get(d["contributionLevel"])
+            color = t["bar_empty"] if lvl is None else t["ramp"][lvl]
+            out.append(f'<rect x="{X + wi * step:.1f}" y="{top + d["weekday"] * step:.1f}" width="{cell:.1f}" '
+                       f'height="{cell:.1f}" rx="3" fill="{color}"/>')
+    ly = top + 7 * step + 22
+    out.append(f'<text x="{X}" y="{ly:.0f}" font-family="{JB}" font-size="12" fill="{t["muted"]}">12 months ago</text>')
+    out.append(f'<text x="{W-8}" y="{ly:.0f}" text-anchor="end" font-family="{JB}" font-size="12" '
+               f'fill="{t["muted"]}">today</text>')
+    out.append('</svg>')
+    return "\n".join(out)
+
+
 def main():
     token = os.environ.get("GITHUB_TOKEN")
     if not token:
@@ -362,6 +431,10 @@ def main():
         with open(f"assets/card-{theme}.svg", "w", encoding="utf-8") as f:
             f.write(render(u, avatar, t))
     print("Wrote assets/card-dark.svg, assets/card-light.svg")
+    for theme, t in THEMES.items():
+        with open(f"assets/activity-{theme}.svg", "w", encoding="utf-8") as fh:
+            fh.write(render_activity(u, t))
+    print("Wrote assets/activity-dark.svg, assets/activity-light.svg")
     write_repos(u)
 
 

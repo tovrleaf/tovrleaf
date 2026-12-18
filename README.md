@@ -30,6 +30,13 @@
 </p>
 <!-- REPOS:END -->
 
+<p>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/activity-dark.svg">
+    <img src="assets/activity-light.svg" alt="Contribution activity over the last 12 months" width="100%">
+  </picture>
+</p>
+
 ### 🧰 Toolbox
 
 <p>
