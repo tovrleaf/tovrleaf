@@ -256,7 +256,7 @@ def render(u, avatar, t, font=None):
     groups = [
         ("last 12 months", [
             (f'{cc["contributionCalendar"]["totalContributions"]:,}', "contributions", t["accent"]),
-            (compact(cc["totalCommitContributions"]), "commits", None),
+            (f'{cc["totalCommitContributions"]:,}', "commits", None),
             (compact(cc["totalPullRequestContributions"]), "pull requests", None),
         ]),
         ("all time", [
@@ -554,7 +554,7 @@ def render_habits(times, t):
              (f"{peak_h:02d}–{(peak_h + 1) % 24:02d}", "peak hour", False),
              (f"{late:.0%}", "after 20:00", False),
              (f"{weekend:.0%}", "on weekends", False)]
-    title = f"habits · {len(times):,} public commits · Helsinki time"
+    title = "habits · public commits · Helsinki time"
     out = [f'<svg xmlns="http://www.w3.org/2000/svg" width="{W}" height="{H}" viewBox="0 0 {W} {H}" '
            f'role="img" aria-label="Coding habits by hour of day">',
            font_css(ACT_FONT),
